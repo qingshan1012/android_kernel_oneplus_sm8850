@@ -32,6 +32,10 @@
 #include <linux/qcom_dma_heap.h>
 #include <linux/msm_dma_iommu_mapping.h>
 #include <linux/qti-smmu-proxy-callbacks.h>
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+#include "aizerofs/aizerofs_shrink.h"
+#include "../../../drivers/soc/qcom/mem_buf/mem-buf-dev.h"
+#endif
 
 #include "qcom_sg_ops.h"
 #include "qcom_dma_trace.h"
@@ -569,6 +573,9 @@ void qcom_sg_buffer_init(struct qcom_sg_buffer *buffer)
 	INIT_LIST_HEAD(&buffer->attachments);
 	mutex_init(&buffer->lock);
 	kref_init(&buffer->kref);
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+	buffer->release_via_cache = false;
+#endif
 }
 EXPORT_SYMBOL_GPL(qcom_sg_buffer_init);
 
@@ -579,9 +586,26 @@ void qcom_sg_release(struct kref *kref)
 
 	buffer = container_of(kref, struct qcom_sg_buffer, kref);
 
-	//add by zhenghaiqing for dma debug
-	struct dma_buf *dmabuf = buffer->vmperm->dmabuf;
-	trace_qcom_dma_free(buffer->len, dmabuf->__kabi_reserved2, dmabuf->exp_name?:"NULL");
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+	if (buffer->release_via_cache) {
+		struct sg_table *table = &buffer->sg_table;
+
+		dmabuf_caches_destroy_all();
+		sg_free_table(table);
+		mem_buf_vmperm_free(buffer->vmperm);
+#if IS_ENABLED(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM) && IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
+		if (is_system_heap_deferred_free(buffer->free)) {
+			if (atomic64_sub_return(buffer->len, &qcom_system_heap_total) < 0) {
+				pr_info("warn: %s, total memory underflow, 0x%lld!!, reset as 0\n",
+					__func__, atomic64_read(&qcom_system_heap_total));
+				atomic64_set(&qcom_system_heap_total, 0);
+			}
+		}
+#endif /* CONFIG_QCOM_DMABUF_HEAPS_SYSTEM */
+		kfree(buffer);
+		return;
+	}
+#endif
 	mem_buf_vmperm_free(buffer->vmperm);
 
 #if IS_ENABLED(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM) && IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
@@ -615,6 +639,12 @@ void qcom_sg_dmabuf_release(struct dma_buf *dmabuf)
 {
 	struct qcom_sg_buffer *buffer = dmabuf->priv;
 
+	trace_qcom_dma_free(buffer->len, dmabuf->__kabi_reserved2,
+			    dmabuf->exp_name ? : "NULL");
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+	if (handle_dbuf_cache_release(dmabuf))
+		buffer->release_via_cache = true;
+#endif
 	qcom_sg_exit(buffer);
 }
 EXPORT_SYMBOL_GPL(qcom_sg_dmabuf_release);

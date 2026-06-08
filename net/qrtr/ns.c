@@ -109,20 +109,21 @@ int qrtr_get_service_id(unsigned int node_id, unsigned int port_id)
 	struct qrtr_node *node;
 	unsigned long index;
 	unsigned int svc_id;
+	unsigned long flags;
 
 	node = xa_load(&nodes, node_id);
 	if (!node)
 		return -EINVAL;
 
-	xa_lock(&node->servers);
+	xa_lock_irqsave(&node->servers, flags);
 	xa_for_each(&node->servers, index, srv) {
 		if (srv->node == node_id && srv->port == port_id) {
 			svc_id = srv->service;
-			xa_unlock(&node->servers);
+			xa_unlock_irqrestore(&node->servers, flags);
 			return svc_id;
 		}
 	}
-	xa_unlock(&node->servers);
+	xa_unlock_irqrestore(&node->servers, flags);
 
 	return -EINVAL;
 }
@@ -134,15 +135,22 @@ int qrtr_get_service_instance_id(unsigned int node_id, unsigned int port_id)
 	struct qrtr_server *srv;
 	struct qrtr_node *node;
 	unsigned long index;
+	unsigned int instance_id;
+	unsigned long flags;
 
 	node = xa_load(&nodes, node_id);
 	if (!node)
 		return -EINVAL;
 
+	xa_lock_irqsave(&node->servers, flags);
 	xa_for_each(&node->servers, index, srv) {
-		if (srv->node == node_id && srv->port == port_id)
-			return srv->instance;
+		if (srv->node == node_id && srv->port == port_id) {
+			instance_id = srv->instance;
+			xa_unlock_irqrestore(&node->servers, flags);
+			return instance_id;
+		}
 	}
+	xa_unlock_irqrestore(&node->servers, flags);
 
 	return -EINVAL;
 }
@@ -308,7 +316,7 @@ static struct qrtr_server *server_add(unsigned int service,
 		goto err;
 
 	/* Delete the old server on the same port */
-	old = xa_store(&node->servers, port, srv, GFP_KERNEL);
+	old = xa_store_irq(&node->servers, port, srv, GFP_KERNEL);
 	if (old) {
 		if (xa_is_err(old)) {
 			pr_err("failed to add server [0x%x:0x%x] ret:%d\n",
